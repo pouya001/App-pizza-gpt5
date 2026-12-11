@@ -11,6 +11,55 @@ interface Props {
   onBack: () => void;
 }
 
+function EvalHeader({ evaluation, isCorrige }: { evaluation: Evaluation; isCorrige: boolean }) {
+  return (
+    <div className="mb-6 space-y-3">
+      <h1 className="font-display text-2xl font-bold text-ink print:text-xl">
+        {isCorrige ? `✓ Corrigé — ${evaluation.titre}` : evaluation.titre}
+      </h1>
+
+      {!isCorrige && (
+        <div className="flex flex-wrap gap-x-8 gap-y-2 border-b border-t border-line py-3">
+          {[
+            { label: 'Nom', width: 'min-w-[140px]' },
+            { label: 'Date', width: 'min-w-[100px]' },
+            {
+              label: 'Note',
+              value: evaluation.total_points ? `     / ${evaluation.total_points}` : undefined,
+              width: 'min-w-[80px]',
+            },
+          ].map(({ label, value, width }) => (
+            <div key={label} className="flex items-end gap-2">
+              <span className="text-sm font-medium text-ink-soft">{label} :</span>
+              <div className={`border-b border-ink/40 pb-0.5 ${width} print:min-w-[120px]`}>
+                <span className="text-sm text-ink-soft">{value ?? ''}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {isCorrige && (
+        <div className="rounded-lg border border-sage/30 bg-sage/5 px-4 py-2 print:rounded-none print:bg-transparent">
+          <p className="text-xs font-semibold text-sage">
+            Document réservé aux parents · Ne pas distribuer aux élèves
+          </p>
+        </div>
+      )}
+
+      {evaluation.consignes_generales && !isCorrige && (
+        <p className="rounded-lg bg-paper-dark p-3 text-sm text-ink-soft print:rounded-none print:bg-transparent print:p-0 print:text-xs">
+          📋 {evaluation.consignes_generales}
+        </p>
+      )}
+
+      {evaluation.duree_estimee && !isCorrige && (
+        <p className="text-xs text-ink-soft">⏱ Durée estimée : {evaluation.duree_estimee}</p>
+      )}
+    </div>
+  );
+}
+
 export function EvaluationView({ evaluation, onBack }: Props) {
   const [activeTab, setActiveTab] = useState<'eval' | 'corrige'>('eval');
   const [downloading, setDownloading] = useState(false);
@@ -39,10 +88,6 @@ export function EvaluationView({ evaluation, onBack }: Props) {
     }
   }
 
-  const evalTitle = showAnswer
-    ? `✓ Corrigé — ${evaluation.titre}`
-    : evaluation.titre;
-
   return (
     <div className="min-h-screen bg-white">
       {/* Action bar — hidden on print */}
@@ -56,7 +101,6 @@ export function EvaluationView({ evaluation, onBack }: Props) {
             Retour
           </button>
 
-          {/* Tabs */}
           <div className="flex rounded-xl border border-line bg-paper-dark p-1">
             {(['eval', 'corrige'] as const).map((tab) => (
               <button
@@ -93,66 +137,52 @@ export function EvaluationView({ evaluation, onBack }: Props) {
         </div>
       </div>
 
-      {/* Document */}
-      <div className="mx-auto max-w-2xl px-4 py-8 print:max-w-none print:px-0 print:py-0">
-
-        {/* Print-only header */}
-        <div className="hidden print:block print:mb-6">
-          <p className="text-[10px] text-gray-400">Généré avec EvalVite</p>
-        </div>
-
-        {/* Eval header */}
-        <div className="mb-6 space-y-3 print:mb-8">
-          <MatiereBadge label={evaluation.matiere} className="print:hidden" />
-          <p className="print:block hidden text-xs font-semibold uppercase tracking-widest text-ink">
-            {evaluation.matiere}
-          </p>
-
-          <h1 className="font-display text-2xl font-bold text-ink print:text-xl">
-            {evalTitle}
-          </h1>
-
-          {/* Nom / Date / Note */}
-          <div className="flex flex-wrap gap-x-8 gap-y-2 border-b border-t border-line py-3">
-            {[
-              { label: 'Nom', width: 'min-w-[140px]' },
-              { label: 'Date', width: 'min-w-[100px]' },
-              {
-                label: 'Note',
-                value: evaluation.total_points ? `     / ${evaluation.total_points}` : undefined,
-                width: 'min-w-[80px]',
-              },
-            ].map(({ label, value, width }) => (
-              <div key={label} className="flex items-end gap-2">
-                <span className="text-sm font-medium text-ink-soft">{label} :</span>
-                <div className={`border-b border-ink/40 pb-0.5 ${width} print:min-w-[120px]`}>
-                  <span className="text-sm text-ink-soft">{value ?? ''}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {evaluation.consignes_generales && (
-            <p className="rounded-lg bg-paper-dark p-3 text-sm text-ink-soft print:rounded-none print:bg-transparent print:p-0 print:text-xs">
-              📋 {evaluation.consignes_generales}
-            </p>
-          )}
-
-          {evaluation.duree_estimee && (
-            <p className="text-xs text-ink-soft">⏱ Durée estimée : {evaluation.duree_estimee}</p>
-          )}
-        </div>
-
-        {/* Exercises */}
-        <div className="space-y-4 print:space-y-6">
+      {/* ── SCREEN VIEW (tab-based) ── */}
+      <div className="print:hidden mx-auto max-w-2xl px-4 py-8">
+        <MatiereBadge label={evaluation.matiere} className="mb-4" />
+        <EvalHeader evaluation={evaluation} isCorrige={showAnswer} />
+        <div className="space-y-4">
           {evaluation.exercices.map((ex) => (
             <ExerciceRenderer key={ex.numero} exercice={ex} showAnswer={showAnswer} />
           ))}
         </div>
-
-        {/* Footer */}
-        <div className="mt-10 border-t border-line pt-4 text-center print:mt-8">
+        <div className="mt-10 border-t border-line pt-4 text-center">
           <p className="text-xs text-ink-soft">Généré avec EvalVite</p>
+        </div>
+      </div>
+
+      {/* ── PRINT VIEW: student pages, then corrigé on new page ── */}
+      <div className="hidden print:block">
+        {/* Student evaluation */}
+        <div className="px-10 pt-8">
+          <p className="mb-4 text-[9px] uppercase tracking-widest text-gray-400">
+            {evaluation.matiere} · Généré avec EvalVite
+          </p>
+          <EvalHeader evaluation={evaluation} isCorrige={false} />
+          <div className="space-y-6">
+            {evaluation.exercices.map((ex) => (
+              <ExerciceRenderer key={`pe-${ex.numero}`} exercice={ex} showAnswer={false} />
+            ))}
+          </div>
+          <div className="mt-8 border-t border-line pt-3 text-center">
+            <p className="text-[9px] text-gray-400">{evaluation.titre}</p>
+          </div>
+        </div>
+
+        {/* Corrigé — forced onto a new page */}
+        <div className="break-before-page px-10 pt-8">
+          <p className="mb-4 text-[9px] uppercase tracking-widest text-gray-400">
+            {evaluation.matiere} · CORRIGÉ · Généré avec EvalVite
+          </p>
+          <EvalHeader evaluation={evaluation} isCorrige={true} />
+          <div className="space-y-6">
+            {evaluation.exercices.map((ex) => (
+              <ExerciceRenderer key={`pc-${ex.numero}`} exercice={ex} showAnswer={true} />
+            ))}
+          </div>
+          <div className="mt-8 border-t border-line pt-3 text-center">
+            <p className="text-[9px] text-gray-400">Corrigé · {evaluation.titre}</p>
+          </div>
         </div>
       </div>
     </div>

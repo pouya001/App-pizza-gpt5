@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState, useCallback, DragEvent } from 'react';
-import { Camera, Image, FileText, X, FilePlus } from 'lucide-react';
+import { Camera, Image, FileText, X, FilePlus, AlertTriangle } from 'lucide-react';
 import { clsx } from 'clsx';
 import type { UploadedFile } from '@/lib/types';
 
@@ -14,13 +14,18 @@ interface UploadZoneProps {
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'];
 const ALL_TYPES = [...IMAGE_TYPES, 'application/pdf'];
 
-async function compressImage(file: File): Promise<{ data: string; previewUrl: string }> {
+// Blob upload threshold: PDFs larger than this go to Vercel Blob directly
+const BLOB_THRESHOLD_BYTES = 2 * 1024 * 1024; // 2 MB
+// Hard limit for base64 payloads (Vercel serverless 4.5 MB, leave headroom)
+const BASE64_HARD_LIMIT_BYTES = 3 * 1024 * 1024; // 3 MB
+
+async function compressImage(file: File): Promise<{ data: string; previewUrl: string; sizeBytes: number }> {
   return new Promise((resolve, reject) => {
     const img = new globalThis.Image();
     const objectUrl = URL.createObjectURL(file);
 
     img.onload = () => {
-      const MAX_SIDE = 1200;
+      const MAX_SIDE = 1600;
       let { width, height } = img;
       if (width > MAX_SIDE || height > MAX_SIDE) {
         const ratio = Math.min(MAX_SIDE / width, MAX_SIDE / height);
@@ -40,8 +45,9 @@ async function compressImage(file: File): Promise<{ data: string; previewUrl: st
       ctx.drawImage(img, 0, 0, width, height);
       URL.revokeObjectURL(objectUrl);
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
-      resolve({ data: dataUrl.split(',')[1], previewUrl: dataUrl });
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const base64Data = dataUrl.split(',')[1];
+      resolve({ data: base64Data, previewUrl: dataUrl, sizeBytes: Math.round(base64Data.length * 0.75) });
     };
 
     img.onerror = () => {
@@ -65,17 +71,39 @@ async function readPdfAsBase64(file: File): Promise<string> {
   });
 }
 
+async function uploadPdfToBlob(file: File): Promise<{ blobUrl: string }> {
+  // Check if Blob is available
+  const statusRes = await fetch('/api/blob-upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'check' }) });
+  if (!statusRes.ok) {
+    const j = await statusRes.json().catch(() => ({}));
+    if ((j as { available?: boolean }).available === false) {
+      throw new Error('BLOB_NOT_AVAILABLE');
+    }
+    throw new Error('Erreur upload Blob');
+  }
+
+  const { upload } = await import('@vercel/blob/client');
+  const blob = await upload(file.name, file, {
+    access: 'public',
+    handleUploadUrl: '/api/blob-upload',
+  });
+  return { blobUrl: blob.url };
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} Ko`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} Mo`;
+}
+
 export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZoneProps) {
-  // 3 inputs distincts :
-  // galleryInputRef → image/* seulement → ouvre la galerie photo sur mobile
-  // pdfInputRef     → application/pdf   → ouvre le gestionnaire de fichiers
-  // cameraInputRef  → image/* + capture → ouvre l'appareil photo directement
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [processingIds, setProcessingIds] = useState<Set<string>>(new Set());
+  const [fileErrors, setFileErrors] = useState<string[]>([]);
 
   const remaining = maxFiles - files.length;
 
@@ -86,22 +114,54 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
         .slice(0, remaining);
       if (toProcess.length === 0) return;
 
+      setFileErrors([]);
       const tempIds = toProcess.map(() => crypto.randomUUID());
       setProcessingIds((prev) => new Set([...Array.from(prev), ...tempIds]));
 
+      const errors: string[] = [];
       const results = await Promise.allSettled(
         toProcess.map(async (file, i): Promise<UploadedFile> => {
           if (file.type === 'application/pdf') {
+            const sizeBytes = file.size;
+
+            // Large PDF → try Vercel Blob
+            if (sizeBytes > BLOB_THRESHOLD_BYTES) {
+              try {
+                const { blobUrl } = await uploadPdfToBlob(file);
+                return { id: tempIds[i], name: file.name, mimeType: 'application/pdf', data: '', blobUrl, isImage: false, sizeBytes };
+              } catch (err) {
+                const msg = (err as Error).message;
+                if (msg === 'BLOB_NOT_AVAILABLE') {
+                  // Blob not set up — fall through to base64 if small enough
+                  if (sizeBytes > BASE64_HARD_LIMIT_BYTES) {
+                    throw new Error(`"${file.name}" est trop volumineux (${formatSize(sizeBytes)}). Max ~3 Mo. Photographiez les pages ou activez Vercel Blob.`);
+                  }
+                  // small enough for base64
+                } else {
+                  throw err;
+                }
+              }
+            }
+
+            // Small PDF or Blob fallback → base64
+            if (sizeBytes > BASE64_HARD_LIMIT_BYTES) {
+              throw new Error(`"${file.name}" est trop volumineux (${formatSize(sizeBytes)}). Max ~3 Mo. Photographiez les pages plutôt qu'importer le PDF.`);
+            }
             const data = await readPdfAsBase64(file);
-            return { id: tempIds[i], name: file.name, mimeType: 'application/pdf', data, isImage: false };
+            return { id: tempIds[i], name: file.name, mimeType: 'application/pdf', data, isImage: false, sizeBytes };
           }
-          const { data, previewUrl } = await compressImage(file);
-          return { id: tempIds[i], name: file.name, mimeType: 'image/jpeg', data, previewUrl, isImage: true };
+
+          // Image
+          const { data, previewUrl, sizeBytes } = await compressImage(file);
+          return { id: tempIds[i], name: file.name, mimeType: 'image/jpeg', data, previewUrl, isImage: true, sizeBytes };
         }),
       );
 
       const newFiles: UploadedFile[] = [];
-      results.forEach((r) => { if (r.status === 'fulfilled') newFiles.push(r.value); });
+      results.forEach((r) => {
+        if (r.status === 'fulfilled') newFiles.push(r.value);
+        else errors.push((r.reason as Error).message);
+      });
 
       setProcessingIds((prev) => {
         const next = new Set(prev);
@@ -109,6 +169,7 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
         return next;
       });
 
+      if (errors.length > 0) setFileErrors(errors);
       onFilesChange([...files, ...newFiles]);
     },
     [files, onFilesChange, remaining],
@@ -134,16 +195,19 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
   }
 
   return (
-    <div className="space-y-4">
-      {/* Input galerie photos — image/* uniquement → galerie sur mobile */}
+    <div className="space-y-3">
       <input ref={galleryInputRef} type="file" accept="image/*" multiple className="hidden" onChange={handleInputChange} />
-      {/* Input PDF — ouvre le gestionnaire de fichiers */}
       <input ref={pdfInputRef} type="file" accept="application/pdf" multiple className="hidden" onChange={handleInputChange} />
-      {/* Input caméra — ouvre directement l'appareil photo */}
       <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleInputChange} />
 
+      {fileErrors.map((e, i) => (
+        <div key={i} className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          {e}
+        </div>
+      ))}
+
       {files.length === 0 ? (
-        /* ── Zone vide ── */
         <div
           onDrop={handleDrop}
           onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
@@ -161,7 +225,6 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
             <p className="text-xs text-ink-soft">Jusqu'à {maxFiles} photos ou PDF</p>
           </div>
 
-          {/* Boutons principaux */}
           <div className="flex w-full flex-col gap-3 sm:flex-row">
             <button
               type="button"
@@ -181,7 +244,6 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
             </button>
           </div>
 
-          {/* Lien discret pour PDF */}
           <button
             type="button"
             onClick={() => pdfInputRef.current?.click()}
@@ -192,7 +254,6 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
           </button>
         </div>
       ) : (
-        /* ── Grille aperçu ── */
         <div>
           <div
             onDrop={handleDrop}
@@ -211,6 +272,12 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
                   <div className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-lg bg-paper p-2 shadow-sm">
                     <FileText className="h-6 w-6 text-ink-soft" />
                     <span className="line-clamp-2 text-center text-[10px] text-ink-soft">{f.name}</span>
+                    {f.sizeBytes && (
+                      <span className="text-[9px] text-ink-soft/60">{formatSize(f.sizeBytes)}</span>
+                    )}
+                    {f.blobUrl && (
+                      <span className="rounded bg-green-100 px-1 text-[8px] font-medium text-green-700">Blob ✓</span>
+                    )}
                   </div>
                 )}
                 <span className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-ink/70 text-[10px] font-bold text-paper">
@@ -226,7 +293,6 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
               </div>
             ))}
 
-            {/* Ajouter (ouvre la galerie) */}
             {remaining > 0 && (
               <button
                 type="button"
@@ -239,38 +305,22 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
             )}
           </div>
 
-          {/* Barre secondaire */}
           <div className="mt-3 flex items-center justify-between">
             <span className="text-xs text-ink-soft">
               {files.length} doc{files.length > 1 ? 's' : ''} · {remaining} restant{remaining > 1 ? 's' : ''}
             </span>
             <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => cameraInputRef.current?.click()}
-                disabled={remaining === 0}
-                className="flex items-center gap-1 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Photo
+              <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={remaining === 0}
+                className="flex items-center gap-1 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40">
+                <Camera className="h-3.5 w-3.5" /> Photo
               </button>
-              <button
-                type="button"
-                onClick={() => galleryInputRef.current?.click()}
-                disabled={remaining === 0}
-                className="flex items-center gap-1 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40"
-              >
-                <Image className="h-3.5 w-3.5" />
-                Galerie
+              <button type="button" onClick={() => galleryInputRef.current?.click()} disabled={remaining === 0}
+                className="flex items-center gap-1 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40">
+                <Image className="h-3.5 w-3.5" /> Galerie
               </button>
-              <button
-                type="button"
-                onClick={() => pdfInputRef.current?.click()}
-                disabled={remaining === 0}
-                className="flex items-center gap-1 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40"
-              >
-                <FileText className="h-3.5 w-3.5" />
-                PDF
+              <button type="button" onClick={() => pdfInputRef.current?.click()} disabled={remaining === 0}
+                className="flex items-center gap-1 rounded-lg border border-line bg-paper px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40">
+                <FileText className="h-3.5 w-3.5" /> PDF
               </button>
             </div>
           </div>
@@ -278,7 +328,9 @@ export function UploadZone({ files, onFilesChange, maxFiles = 12 }: UploadZonePr
       )}
 
       {processingIds.size > 0 && (
-        <p className="text-center text-xs text-ink-soft animate-pulse">Compression en cours…</p>
+        <p className="text-center text-xs text-ink-soft animate-pulse">
+          Compression en cours{processingIds.size > 1 ? ` (${processingIds.size})` : ''}…
+        </p>
       )}
     </div>
   );

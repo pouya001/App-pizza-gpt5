@@ -1,12 +1,15 @@
 'use client';
 
 import { useRef, useState, useEffect } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { UploadZone } from '@/components/upload/UploadZone';
 import { GeneratingScreen } from '@/components/GeneratingScreen';
 import { EvaluationView } from '@/components/evaluation/EvaluationView';
-import type { UploadedFile, Evaluation } from '@/lib/types';
+import type { UploadedFile, Evaluation, Niveau } from '@/lib/types';
+import { NIVEAUX } from '@/lib/types';
 
 const STORAGE_KEY = 'evalvite_last_evaluation';
+const NIVEAU_KEY = 'evalvite_niveau';
 
 function saveEvaluation(ev: Evaluation) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(ev)); } catch {}
@@ -26,15 +29,14 @@ function clearEvaluation() {
 type Step = 'upload' | 'generating' | 'result';
 
 export default function HomePage() {
-  // Initialise depuis localStorage au montage pour survivre aux rechargements
   const [step, setStep] = useState<Step>('upload');
   const [files, setFiles] = useState<UploadedFile[]>([]);
+  const [niveau, setNiveau] = useState<Niveau | ''>('');
   const [hint, setHint] = useState('');
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Restaure le dernier résultat si la page a été rechargée pendant/après la génération
   useEffect(() => {
     try {
       const saved = loadEvaluation();
@@ -42,13 +44,21 @@ export default function HomePage() {
         setEvaluation(saved);
         setStep('result');
       }
-    } catch {
-      clearEvaluation();
-    }
+    } catch { clearEvaluation(); }
+
+    try {
+      const savedNiveau = localStorage.getItem(NIVEAU_KEY) as Niveau | null;
+      if (savedNiveau && NIVEAUX.includes(savedNiveau as Niveau)) setNiveau(savedNiveau as Niveau);
+    } catch {}
   }, []);
 
+  function handleNiveauChange(v: string) {
+    setNiveau(v as Niveau);
+    try { localStorage.setItem(NIVEAU_KEY, v); } catch {}
+  }
+
   async function handleGenerate() {
-    if (files.length === 0) return;
+    if (files.length === 0 || !niveau) return;
     setError(null);
 
     const controller = new AbortController();
@@ -56,11 +66,11 @@ export default function HomePage() {
     setStep('generating');
 
     try {
-      // Base64 payload size check — Vercel hard limit is 4.5 MB
+      // Payload size guard for base64 files (Vercel limit 4.5 MB)
       const totalBase64Bytes = files.reduce((sum, f) => sum + f.data.length, 0);
       if (totalBase64Bytes > 3_500_000) {
         const sizeMb = (totalBase64Bytes * 0.75 / 1_048_576).toFixed(1);
-        setError(`Les fichiers sont trop volumineux (${sizeMb} Mo). Maximum ~3 Mo par génération. Compressez le PDF ou utilisez des photos à la place.`);
+        setError(`Les fichiers sont trop volumineux (${sizeMb} Mo). Photographiez les pages plutôt que d'importer le PDF.`);
         setStep('upload');
         return;
       }
@@ -70,7 +80,8 @@ export default function HomePage() {
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          files: files.map((f) => ({ name: f.name, mimeType: f.mimeType, data: f.data })),
+          files: files.map((f) => ({ name: f.name, mimeType: f.mimeType, data: f.data, blobUrl: f.blobUrl })),
+          niveau,
           hint: hint.trim() || undefined,
         }),
       });
@@ -82,7 +93,7 @@ export default function HomePage() {
           errorMsg = errBody.error ?? errorMsg;
         } catch {
           if (res.status === 413) {
-            errorMsg = 'Le fichier est trop volumineux. Maximum ~3 Mo par génération. Compressez le PDF ou utilisez des photos à la place.';
+            errorMsg = "Le fichier est trop volumineux. Photographiez les pages plutôt que d'importer le PDF.";
           } else if (res.status >= 500) {
             errorMsg = 'Erreur serveur. Veuillez réessayer.';
           }
@@ -91,8 +102,6 @@ export default function HomePage() {
       }
 
       const body = (await res.json()) as { evaluation: Evaluation };
-
-      // Sauvegarde immédiate → survive au rechargement de la page
       saveEvaluation(body.evaluation);
       setEvaluation(body.evaluation);
       setStep('result');
@@ -128,15 +137,15 @@ export default function HomePage() {
   if (step === 'result' && evaluation)
     return <EvaluationView evaluation={evaluation} onBack={handleReset} />;
 
+  const canGenerate = files.length > 0 && niveau !== '';
+
   return (
     <main className="min-h-screen bg-paper">
-      {/* Header */}
       <header className="border-b border-line bg-paper-dark px-6 py-4">
         <h1 className="font-display text-2xl font-bold text-ink">EvalVite</h1>
         <p className="text-xs text-ink-soft">Du cours à l'évaluation en 60 secondes</p>
       </header>
 
-      {/* Main content */}
       <div className="mx-auto max-w-xl px-4 py-10">
         <div className="mb-8 text-center">
           <h2 className="font-display text-3xl font-bold leading-tight text-ink">
@@ -152,6 +161,35 @@ export default function HomePage() {
             {error}
           </div>
         )}
+
+        {/* Niveau — required */}
+        <div className="mb-6">
+          <label className="mb-2 block text-sm font-semibold text-ink">
+            Niveau scolaire <span className="text-error">*</span>
+          </label>
+          <div className="relative">
+            <select
+              value={niveau}
+              onChange={(e) => handleNiveauChange(e.target.value)}
+              className={`w-full appearance-none rounded-xl border-2 bg-paper px-4 py-3 pr-10 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-brick/30 ${
+                niveau ? 'border-ink text-ink' : 'border-line text-ink-soft'
+              }`}
+            >
+              <option value="" disabled>Choisir le niveau…</option>
+              <optgroup label="Primaire">
+                {NIVEAUX.filter(n => n.includes('primaire')).map(n => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </optgroup>
+              <optgroup label="Secondaire">
+                {NIVEAUX.filter(n => n.includes('secondaire')).map(n => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </optgroup>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft" />
+          </div>
+        </div>
 
         <UploadZone files={files} onFilesChange={setFiles} maxFiles={12} />
 
@@ -173,19 +211,24 @@ export default function HomePage() {
         <div className="mt-8">
           <button
             onClick={handleGenerate}
-            disabled={files.length === 0}
+            disabled={!canGenerate}
             className="w-full rounded-2xl bg-ink py-4 text-base font-semibold text-paper shadow-card transition-all hover:bg-brick hover:shadow-card-hover disabled:cursor-not-allowed disabled:opacity-40"
           >
             Générer l'évaluation
           </button>
-          {files.length === 0 && (
+          {!niveau && (
+            <p className="mt-3 text-center text-xs text-ink-soft">
+              Choisissez le niveau scolaire pour continuer
+            </p>
+          )}
+          {niveau && files.length === 0 && (
             <p className="mt-3 text-center text-xs text-ink-soft">
               Ajoutez au moins un document pour continuer
             </p>
           )}
-          {files.length > 0 && (
+          {canGenerate && (
             <p className="mt-3 text-center text-xs text-ink-soft">
-              {files.length} document{files.length > 1 ? 's' : ''} • Environ 30 à 60 secondes
+              {files.length} document{files.length > 1 ? 's' : ''} · {niveau} · Environ 30 à 60 secondes
             </p>
           )}
         </div>
