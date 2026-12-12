@@ -251,7 +251,7 @@ function AssociationResponse({ exercice, showAnswer }: Props) {
           {leftItems.map((item, i) => (
             <div key={i} className="flex items-center gap-1.5 py-2">
               <span className="w-5 shrink-0 text-sm font-semibold text-ink">{i + 1}.</span>
-              <span className="min-w-0 flex-1 truncate text-sm text-ink">{item}</span>
+              <span className="min-w-0 flex-1 text-sm text-ink">{item}</span>
               {showAnswer
                 ? <span className="shrink-0 text-xs font-bold text-sage">→{correctAnswers[i] ?? '—'}</span>
                 : <div className="w-6 shrink-0 border-b border-dashed border-ink/40" />
