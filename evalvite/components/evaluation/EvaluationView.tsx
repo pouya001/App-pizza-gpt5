@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowLeft, Printer, FileDown } from 'lucide-react';
+import { ArrowLeft, Printer, FileDown, FileText } from 'lucide-react';
 import { MatiereBadge } from '@/components/ui/Badge';
 import { ExerciceRenderer } from './ExerciceRenderer';
 import type { Evaluation } from '@/lib/types';
@@ -63,7 +63,31 @@ function EvalHeader({ evaluation, isCorrige }: { evaluation: Evaluation; isCorri
 export function EvaluationView({ evaluation, onBack }: Props) {
   const [activeTab, setActiveTab] = useState<'eval' | 'corrige'>('eval');
   const [downloading, setDownloading] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const showAnswer = activeTab === 'corrige';
+
+  async function handleDownloadPdf() {
+    setDownloadingPdf(true);
+    try {
+      const res = await fetch('/api/export/pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ evaluation }),
+      });
+      if (!res.ok) throw new Error('Export échoué');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${evaluation.titre.replace(/[^a-zA-Z0-9À-ÿ ]/g, '').trim().slice(0, 50)}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      alert('Erreur lors du téléchargement PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
 
   async function handleDownloadWord() {
     setDownloading(true);
@@ -118,6 +142,14 @@ export function EvaluationView({ evaluation, onBack }: Props) {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf}
+              className="flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink transition-colors hover:bg-paper-dark disabled:opacity-50"
+            >
+              <FileText className="h-4 w-4" />
+              {downloadingPdf ? '…' : 'PDF'}
+            </button>
             <button
               onClick={handleDownloadWord}
               disabled={downloading}
